@@ -1,95 +1,106 @@
-sno10@haproxy:~/ocp-helm$ oc get sriovnetworknodestate ocp-sno.lab10.ocp.lan \
-> -n openshift-sriov-network-operator -o yaml | grep "name:"
-  name: ocp-sno.lab10.ocp.lan
-    name: default
-    name: ens1f0
-    name: ens3f3
-    name: ens4f0
-    name: ens6f0
-    name: ens3f0
-    name: ens3f1
-    name: ens3f2
-      name: ens3f3v10
-      name: ens3f3v11
-      name: ens3f3v12
-      name: ens3f3v13
-      name: ens3f3v14
-      name: ens3f3v15
-      name: ens3f3v4
-      name: ens3f3v5
-      name: ens3f3v7
-      name: ens3f3v8
-      name: ens3f3v9
-    name: ens3f3
-      name: ens1f0v10
-      name: ens1f0v11
-      name: ens1f0v12
-      name: ens1f0v13
-      name: ens1f0v14
-      name: ens1f0v15
-      name: ens1f0v6
-      name: ens1f0v7
-      name: ens1f0v8
-      name: ens1f0v9
-    name: ens1f0
-    name: ens1f1
-    name: ens1f2
-    name: ens1f3
-      name: ens6f0v10
-      name: ens6f0v11
-      name: ens6f0v12
-      name: ens6f0v13
-      name: ens6f0v14
-      name: ens6f0v15
-      name: ens6f0v4
-      name: ens6f0v5
-      name: ens6f0v6
-      name: ens6f0v7
-      name: ens6f0v8
-      name: ens6f0v9
-    name: ens6f0
-    name: ens6f1
-    name: ens6f2
-    name: ens6f3
-      name: ens4f0v10
-      name: ens4f0v11
-      name: ens4f0v12
-      name: ens4f0v13
-      name: ens4f0v14
-      name: ens4f0v15
-      name: ens4f0v4
-      name: ens4f0v5
-      name: ens4f0v6
-      name: ens4f0v7
-      name: ens4f0v8
-      name: ens4f0v9
-    name: ens4f0
-    name: ens4f1
-    name: ens4f2
-    name: ens4f3
-sno10@haproxy:~/ocp-helm$ oc get sriovnetworknodestate ocp-sno.lab10.ocp.lan \
-> -n openshift-sriov-network-operator -o yaml | grep -A10 "interfaces:"
-  interfaces:
-  - mtu: 9000
-    name: ens1f0
-    numVfs: 16
-    pciAddress: "0000:11:00.0"
-    vfGroups:
-    - deviceType: vfio-pci
-      mtu: 9000
-      policyName: policy-ens1f0-bh0u
-      resourceName: pci_sriov_net_bh0u
-      vfRange: 0-3
---
-  interfaces:
-  - deviceID: "1593"
-    driver: ice
-    eSwitchMode: legacy
-    linkAdminState: up
-    linkSpeed: 25000 Mb/s
-    linkType: ETH
-    mac: 6c:fe:54:47:25:58
-    mtu: 8500
-    name: ens3f0
-    pciAddress: 0000:0f:00.0
-sno10@haproxy:~/ocp-helm$
+What you need is a BIND server that is **authoritative for your OCP zone** and **forwards everything else to public DNS**. The nodes ask only 192.168.1.200, and it resolves internet names (quay.io, registry.redhat.io, etc.) on their behalf.
+
+I've assumed RHEL/Rocky, cluster name `ocp4`, base domain `example.com`, and example node IPs, so replace these with yours.
+
+## 1. Install and open the firewall
+
+```bash
+dnf install -y bind bind-utils
+firewall-cmd --permanent --add-service=dns && firewall-cmd --reload
+```
+
+## 2. /etc/named.conf
+
+```
+options {
+    listen-on port 53 { 127.0.0.1; 192.168.1.200; };
+    directory "/var/named";
+    allow-query     { localhost; 192.168.1.0/24; };
+
+    recursion yes;
+    allow-recursion { localhost; 192.168.1.0/24; };
+
+    forwarders { 8.8.8.8; 1.1.1.1; };
+    forward only;
+
+    dnssec-validation no;
+};
+
+zone "example.com" IN {
+    type master;
+    file "example.com.zone";
+};
+
+zone "1.168.192.in-addr.arpa" IN {
+    type master;
+    file "1.168.192.rev";
+};
+```
+
+The `recursion`, `allow-recursion`, and `forwarders` lines are what give you the behavior you asked for. Any name outside `example.com` is sent to 8.8.8.8 or 1.1.1.1 and the answer is returned to the node.
+
+## 3. Forward zone: /var/named/example.com.zone
+
+```
+$TTL 86400
+@   IN SOA dns.example.com. admin.example.com. (
+        2026112801 3600 1800 604800 86400 )
+    IN NS dns.example.com.
+
+dns                 IN A 192.168.1.200
+
+; OCP records (api, api-int, *.apps point to your load balancer)
+api.ocp4            IN A 192.168.1.200
+api-int.ocp4        IN A 192.168.1.200
+*.apps.ocp4         IN A 192.168.1.200
+
+bootstrap.ocp4      IN A 192.168.1.210
+master0.ocp4        IN A 192.168.1.211
+master1.ocp4        IN A 192.168.1.212
+master2.ocp4        IN A 192.168.1.213
+worker0.ocp4        IN A 192.168.1.221
+worker1.ocp4        IN A 192.168.1.222
+```
+
+## 4. Reverse zone: /var/named/1.168.192.rev
+
+```
+$TTL 86400
+@   IN SOA dns.example.com. admin.example.com. (
+        2026112801 3600 1800 604800 86400 )
+    IN NS dns.example.com.
+
+200 IN PTR api.ocp4.example.com.
+200 IN PTR api-int.ocp4.example.com.
+210 IN PTR bootstrap.ocp4.example.com.
+211 IN PTR master0.ocp4.example.com.
+212 IN PTR master1.ocp4.example.com.
+213 IN PTR master2.ocp4.example.com.
+221 IN PTR worker0.ocp4.example.com.
+222 IN PTR worker1.ocp4.example.com.
+```
+
+## 5. Start and test
+
+```bash
+chown root:named /var/named/example.com.zone /var/named/1.168.192.rev
+named-checkconf
+named-checkzone example.com /var/named/example.com.zone
+systemctl enable --now named
+
+dig @192.168.1.200 api.ocp4.example.com +short      # local record
+dig @192.168.1.200 test.apps.ocp4.example.com +short # wildcard
+dig @192.168.1.200 -x 192.168.1.211 +short           # reverse
+dig @192.168.1.200 quay.io +short                    # internet via forwarder
+```
+
+If the last command returns public IPs, forwarding works. Then set 192.168.1.200 as the only DNS server on every master and worker (through DHCP, or the static network config you pass at install time).
+
+## Things to keep in mind
+
+- **Load balancer:** `api`, `api-int`, and `*.apps` must point to your load balancer (HAProxy or a VIP), not to a node. I used .200 on the assumption that HAProxy runs on the same host, so change it if yours is elsewhere.
+- **DNS is name resolution only:** the nodes still need a route to the internet (gateway/NAT or a proxy) to actually pull images. If they have no outbound path at all, you need a proxy or a mirror registry.
+- **Single point of failure:** with only one DNS server, the cluster misbehaves if .200 goes down. That is fine for a lab, but for production add a second BIND server as a secondary.
+- **Zone edits:** increase the serial number each time you change a zone file, then run `rndc reload`.
+
+If you tell me your real cluster name, domain, and IPs, I can generate the exact files for you.
