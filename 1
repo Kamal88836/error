@@ -1,38 +1,70 @@
-நீங்கள் சொன்னதை ஒரு professional technical discussion / meeting summary ஆக ஆங்கிலத்தில் இப்படி சொல்லலாம்.
+options {
+        listen-on port 53 { 127.0.0.1; 70.1.1.82;}; # <-- change here, IP of Bastion
+#       listen-on-v6 port 53 { ::1; };
+        directory       "/var/named";
+        dump-file       "/var/named/data/cache_dump.db";
+        statistics-file "/var/named/data/named_stats.txt";
+        memstatistics-file "/var/named/data/named_mem_stats.txt";
+        recursing-file  "/var/named/data/named.recursing";
+        secroots-file   "/var/named/data/named.secroots";
+        allow-query     { localhost; 70.0.0.0/7; }; # <-- change  here
 
-### Technical Discussion – NFS Issue & OCP Upgrade
+        /*
+         - If you are building an AUTHORITATIVE DNS server, do NOT enable recursion.
+         - If you are building a RECURSIVE (caching) DNS server, you need to enable
+           recursion.
+         - If your recursive DNS server has a public IP address, you MUST enable access
+           control to limit queries to your legitimate users. Failing to do so will
+           cause your server to become part of large scale DNS amplification
+           attacks. Implementing BCP38 within your network would greatly
+           reduce such attack surface
+        */
+        recursion yes;
 
-1\. Issue Confirmation: The issue is not yet confirmed as resolved after deploying the suggested workaround.
+        dnssec-enable yes;
+        dnssec-validation yes;
 
-2\. Version Validation: Check whether the same issue is occurring on other nodes running the same OCP version. Identify the affected nodes and compare their configurations.
+        # Using Google DNS
+        forwarders {
+                8.8.8.8;
+                8.8.4.4;
+        };
 
-3\. OCP Upgrade Limitation: We cannot upgrade the OCP cluster to the suggested version at this time, as OCP 4.22 is already available in the update plan. Request Red Hat to provide a patch or driver fix for the current version.
+        filter-aaaa-on-v4 yes;
 
-4\. Temporary Workaround: Request Red Hat's confirmation on whether restarting the affected nodes individually is an acceptable temporary workaround.
+        /* Path to ISC DLV key */
+        bindkeys-file "/etc/named.root.key";
 
-5\. Issue Timeline: Confirm when the last OCP upgrade was performed on the affected node. The NFS issue started after the upgrade. Identify the time elapsed between the upgrade and the issue occurrence.
+        managed-keys-directory "/var/named/dynamic";
 
-6\. Red Hat Support: Submit the findings to Red Hat Support, tag the concerned team, and request a permanent fix.
+        pid-file "/run/named/named.pid";
+        session-keyfile "/run/named/session.key";
+};
 
-### Suggested Message to Red Hat Support
+logging {
+        channel default_debug {
+                file "data/named.run";
+                severity dynamic;
+        };
+};
 
-Hi Team,
+zone "." IN {
+        type hint;
+        file "named.ca";
+};
 
-We are experiencing an NFS-related issue following the recent OCP upgrade.
+# Include ocp zones
 
-As OCP 4.22 is already available in the update plan, upgrading to another version is currently not feasible.
+zone "srib-lab-ocp.lan" {
+    type master;
+    file "/etc/named/zones/db.ocp.lan"; # zone file path
+};
 
-We request your assistance with the following:
+zone "in-addr.arpa" {
+    type master;
+    file "/etc/named/zones/db.reverse";  # 192.168.22.0/24 subnet
+};
 
-- Confirm whether the same issue is observed on other nodes running the same OCP version.
-- Provide a patch or driver fix for the current OCP version.
-- Confirm whether restarting the affected nodes one by one is an acceptable temporary workaround.
-- Investigate the issue timeline and its correlation with the recent OCP upgrade.
 
-Please review the issue and provide your recommendations for a permanent resolution.
-
-We will update the support case with the relevant logs and findings.
-
-Thanks.
-
-நீங்கள் விரும்பினால், இதை Red Hat support case-க்கு ஏற்ற technical English-ல் இன்னும் detailed-ஆக எழுதித் தரலாம்.
+include "/etc/named.rfc1912.zones";
+include "/etc/named.root.key";  
